@@ -4,14 +4,38 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 pub struct Frame { pub w: usize, pub h: usize, pub px: Vec<[u8; 4]> }
-/// 윤곽. 1이면 대상이다.
+/// 윤곽. 1이면 대상이다. 긴 영상에서 메모리를 아끼려고 점마다 1비트로 둔다.
 #[derive(Clone)]
-pub struct Mask { pub w: usize, pub h: usize, pub on: Vec<bool> }
+pub struct Mask { pub w: usize, pub h: usize, bits: Vec<u64> }
+impl Mask {
+    pub fn new(w: usize, h: usize, on: &[bool]) -> Mask {
+        Mask { w, h, bits: on.chunks(64).map(|c| c.iter().enumerate().fold(0, |a, (k, v)| a | (*v as u64) << k)).collect() }
+    }
+    pub fn on(&self, i: usize) -> bool { self.bits[i / 64] >> (i % 64) & 1 == 1 }
+}
 
 pub struct Opts { pub fps: f32, pub src_fps: Option<f32>, pub background: String, pub threshold: Option<f32>, pub crop: Option<[f32; 4]>, pub ffmpeg: String, pub trim: Option<[f32; 2]>, pub remove_shadow: bool }
 
 const MAX_H: usize = 360;
-const MAX_FRAMES: usize = 1800;
+/// 초당 30프레임이면 60초. 끝 프레임까지 넣어 하나 더 받는다.
+const MAX_FRAMES: usize = 1801;
+fn too_long(path: &Path, fps: f32) -> String {
+    format!("{}: 영상이 너무 깁니다. fps가 {fps}이면 한 번에 {}초까지 읽습니다. trim으로 구간을 나눠 주세요", path.display(), (MAX_FRAMES - 1) as f32 / fps)
+}
+
+/// 이름 속 숫자를 숫자로 비교한다. 그래야 2.png가 10.png보다 앞에 온다.
+fn name_order(a: &Path, b: &Path) -> std::cmp::Ordering {
+    let parts = |p: &Path| -> Vec<(bool, usize, String)> {
+        let s = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let c: Vec<char> = s.chars().collect();
+        // 숫자는 앞의 0을 뗀 뒤 자릿수, 값 순서로 비교한다.
+        c.chunk_by(|a, b| a.is_ascii_digit() == b.is_ascii_digit()).map(|g| {
+            let t: String = g.iter().collect();
+            if g[0].is_ascii_digit() { let t = t.trim_start_matches('0'); (false, t.len(), t.into()) } else { (true, 0, t) }
+        }).collect()
+    };
+    parts(a).cmp(&parts(b)).then_with(|| a.cmp(b))
+}
 
 fn shrink(f: Frame) -> Frame {
     let k = f.h.div_ceil(MAX_H);
@@ -43,11 +67,12 @@ fn each(path: &Path, o: &Opts, f: &mut dyn FnMut(Frame) -> Res<()>) -> Res<usize
     let mut n = 0;
     if path.is_dir() {
         let mut v: Vec<PathBuf> = std::fs::read_dir(path).map_err(|e| format!("{}: {e}", path.display()))?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("png"))).collect();
-        v.sort();
+        v.sort_by(|a, b| name_order(a, b));
         if v.is_empty() { return Err(format!("PNG 이미지가 없습니다: {}", path.display())); }
         let step = o.src_fps.unwrap_or(o.fps) / o.fps;
         let (a, b) = o.trim.map_or((0, usize::MAX), |t| ((t[0].max(0.) * o.fps).round() as usize, (t[1].max(0.) * o.fps).round() as usize));
-        while (((a + n) as f32 * step).round() as usize) < v.len() && a + n <= b && n < MAX_FRAMES {
+        while (((a + n) as f32 * step).round() as usize) < v.len() && a + n <= b {
+            if n == MAX_FRAMES { return Err(too_long(path, o.fps)); }
             f(read_png(&v[((a + n) as f32 * step).round() as usize])?)?;
             n += 1;
         }
@@ -56,7 +81,7 @@ fn each(path: &Path, o: &Opts, f: &mut dyn FnMut(Frame) -> Res<()>) -> Res<usize
     if !path.exists() { return Err(format!("참고 영상이 없습니다: {}", path.display())); }
     let mut c = std::process::Command::new(&o.ffmpeg)
         .args(["-v", "error"]).args(o.trim.iter().flat_map(|t| ["-ss".into(), t[0].max(0.).to_string(), "-t".into(), (t[1] - t[0]).max(0.).to_string()])).arg("-i").arg(path)
-        .args(["-vf", &format!("fps={},scale=-2:'min({MAX_H},ih)'", o.fps), "-frames:v", &MAX_FRAMES.to_string(), "-f", "image2pipe", "-c:v", "ppm", "-"])
+        .args(["-vf", &format!("fps={},scale=-2:'min({MAX_H},ih)'", o.fps), "-frames:v", &(MAX_FRAMES + 1).to_string(), "-f", "image2pipe", "-c:v", "ppm", "-"])
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn()
         .map_err(|_| "영상 파일을 읽으려면 ffmpeg가 필요합니다. 설치하거나 작업 파일의 ffmpeg에 실행 파일 위치를 적어 주세요. PNG 이미지 폴더는 ffmpeg 없이 쓸 수 있습니다".to_string())?;
     let mut r = BufReader::new(c.stdout.take().unwrap());
@@ -69,6 +94,7 @@ fn each(path: &Path, o: &Opts, f: &mut dyn FnMut(Frame) -> Res<()>) -> Res<usize
                 head.extend(l.split_whitespace().map(String::from));
             }
             let (w, h): (usize, usize) = (head[1].parse().map_err(|_| "ffmpeg 출력 오류")?, head[2].parse().map_err(|_| "ffmpeg 출력 오류")?);
+            if n == MAX_FRAMES { return Err(too_long(path, o.fps)); }
             let mut b = vec![0; w * h * 3];
             r.read_exact(&mut b).map_err(|e| e.to_string())?;
             f(Frame { w, h, px: b.chunks_exact(3).map(|c| [c[0], c[1], c[2], 255]).collect() })?;
@@ -114,6 +140,7 @@ pub fn masks(path: &Path, o: &Opts) -> Res<(Vec<Mask>, &'static str)> {
     let (mut alpha, mut two, mut rough, mut seen) = (true, true, 0f32, 0usize);
     let mut stride = 1;
     let total = each(path, o, &mut |f| {
+        if f.w < 8 || f.h < 8 { return Err(format!("이미지가 너무 작습니다: {}", path.display())); }
         if seen == 0 { reg = region(&f, o.crop); size = (f.w, f.h); if reg[2] < reg[0] + 8 || reg[3] < reg[1] + 8 { return Err("crop 범위가 너무 작습니다".into()); } }
         if (f.w, f.h) != size { return Err(format!("프레임 크기가 서로 다릅니다: {}", path.display())); }
         let n = f.px.len() as f32;
@@ -162,10 +189,10 @@ pub fn masks(path: &Path, o: &Opts) -> Res<(Vec<Mask>, &'static str)> {
             }
         };
         let th = o.threshold.unwrap_or(match kind { Bg::Alpha | Bg::White => 128., _ => otsu(&d).clamp(16., 48.) });
-        out.push(clean(Mask { w, h, on: d.iter().map(|v| *v as f32 >= th).collect() }));
+        out.push(clean(w, h, d.iter().map(|v| *v as f32 >= th).collect()));
         Ok(())
     })?;
-    if out.iter().all(|m| !m.on.iter().any(|x| *x)) { return Err(format!("윤곽을 찾지 못했습니다: {}. background나 threshold를 조절해 주세요", path.display())); }
+    if out.iter().all(|m| m.bits.iter().all(|x| *x == 0)) { return Err(format!("윤곽을 찾지 못했습니다: {}. background나 threshold를 조절해 주세요", path.display())); }
     Ok((out, name))
 }
 
@@ -212,14 +239,13 @@ fn otsu(d: &[u8]) -> f32 {
 }
 
 /// 작은 얼룩과 구멍을 없애고 가장 큰 덩어리를 남긴다.
-fn clean(mut m: Mask) -> Mask {
+fn clean(w: usize, h: usize, mut on: Vec<bool>) -> Mask {
     for (target, keep) in [(true, 0.04), (false, 0.004)] {
-        let (w, h) = (m.w, m.h);
         let mut id = vec![0u32; w * h];
         let mut size = vec![(0usize, false)];
         let mut st = vec![];
         for i in 0..w * h {
-            if m.on[i] != target || id[i] != 0 { continue; }
+            if on[i] != target || id[i] != 0 { continue; }
             let k = size.len() as u32;
             let (mut n, mut edge) = (0, false);
             id[i] = k;
@@ -228,13 +254,13 @@ fn clean(mut m: Mask) -> Mask {
                 n += 1;
                 let (x, y) = (j % w, j / w);
                 edge |= x == 0 || y == 0 || x == w - 1 || y == h - 1;
-                let mut go = |q: usize| if m.on[q] == target && id[q] == 0 { id[q] = k; st.push(q); };
+                let mut go = |q: usize| if on[q] == target && id[q] == 0 { id[q] = k; st.push(q); };
                 if x > 0 { go(j - 1); } if x + 1 < w { go(j + 1); } if y > 0 { go(j - w); } if y + 1 < h { go(j + w); }
             }
             size.push((n, edge));
         }
         let big = size.iter().map(|s| s.0).max().unwrap_or(0) as f32;
-        for i in 0..w * h { if id[i] > 0 { let (n, edge) = size[id[i] as usize]; if (n as f32) < keep * big && (target || !edge) { m.on[i] = !target; } } }
+        for i in 0..w * h { if id[i] > 0 { let (n, edge) = size[id[i] as usize]; if (n as f32) < keep * big && (target || !edge) { on[i] = !target; } } }
     }
-    m
+    Mask::new(w, h, &on)
 }

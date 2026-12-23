@@ -82,6 +82,7 @@ motion-tool.exe inspect hero.fbx
 - `background`: `auto`(기본), `alpha`, `mask`(흑백 윤곽 영상), `plain`(초록 천이나 벽처럼 한 색에 가까운 배경), `static`(고정된 배경)
 - `remove_shadow`: `true`면 바닥 그림자를 몸에서 뺍니다. 몸과 배경의 색이 비슷하면 몸까지 지워질 수 있어 기본은 꺼져 있습니다
 - `crop`, `trim`, `threshold`, `src_fps`: 영상의 일부만 쓰거나 배경 구분을 조절
+- 한 번에 1,800프레임(초당 30프레임이면 60초)까지 읽습니다. 더 길면 `trim`으로 구간을 나눠 주세요
 - `references`: 비슷한 동작이 든 GLB/FBX 목록 `[{ "file": "slash.fbx" }]`. 있으면 자세를 더 잘 찾습니다
 - `videos`의 `loop`, `in_place`: 반복 동작, 제자리 동작. 무기 없이 찍었으면 `"weapon_in_video": false`
 

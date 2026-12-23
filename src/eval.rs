@@ -62,7 +62,7 @@ pub struct Score { pub start: f64, pub end: f64, pub deg: f32, pub cm: f32, pub 
 pub fn inputs(actor: &Actor, fr: &[Posed], shots: &[Shot]) -> Vec<Input> {
     shots.iter().enumerate().map(|(k, s)| {
         let mut masks = vec![];
-        film(actor, fr, s, &mut |im| { let plain = |i: usize| { let c = (205. - 35. * (i / W) as f32 / H as f32) as u8; [c, c, c.saturating_sub(6)] }; masks.push(Mask { w: W, h: H, on: im.px.iter().enumerate().map(|(i, p)| *p != plain(i)).collect() }); });
+        film(actor, fr, s, &mut |im| { let plain = |i: usize| { let c = (205. - 35. * (i / W) as f32 / H as f32) as u8; [c, c, c.saturating_sub(6)] }; masks.push(Mask::new(W, H, &im.px.iter().enumerate().map(|(i, p)| *p != plain(i)).collect::<Vec<_>>())); });
         Input { name: format!("cam{k}"), masks, yaw: Some(s.yaw + s.off), pitch: s.pitch, distance: None, shift: None }
     }).collect()
 }

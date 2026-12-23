@@ -210,7 +210,7 @@ fn clip(name: &str, n: usize, px: &dyn Fn(usize, usize, usize) -> [u8; 4]) -> Pa
 fn body(f: usize, x: usize, y: usize) -> bool { (60..90).contains(&x) && (20..100).contains(&y) || (90..90 + 3 * f).contains(&x) && (40..50).contains(&y) }
 fn overlap(m: &[video::Mask]) -> f32 {
     let (mut i, mut u) = (0, 0);
-    for (f, m) in m.iter().enumerate() { for (k, v) in m.on.iter().enumerate() { let b = body(f, k % m.w, k / m.w); i += (*v && b) as usize; u += (*v || b) as usize; } }
+    for (f, m) in m.iter().enumerate() { for k in 0..m.w * m.h { let (v, b) = (m.on(k), body(f, k % m.w, k / m.w)); i += (v && b) as usize; u += (v || b) as usize; } }
     i as f32 / u as f32
 }
 #[test]
@@ -236,6 +236,31 @@ fn floor_shadow_is_removed_only_on_request() {
     let a = overlap(&video::masks(&d, &opts()).unwrap().0);
     let b = overlap(&video::masks(&d, &video::Opts { remove_shadow: true, ..opts() }).unwrap().0);
     assert!(a < 0.92 && b > 0.97, "{a} {b}");
+    std::fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn numbered_images_are_read_in_number_order() {
+    let d = clip("order", 12, &|f, x, y| if body(f, x, y) { [90, 100, 120, 255] } else { [200, 200, 200, 255] });
+    for f in 0..12 { std::fs::rename(d.join(format!("{f:03}.png")), d.join(format!("walk{}.png", f + 1))).unwrap(); }
+    let m = video::masks(&d, &opts()).unwrap().0;
+    assert!(overlap(&m) > 0.97, "{}", overlap(&m));
+    std::fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn long_and_tiny_videos_are_refused() {
+    let d = clip("long", 2, &|f, x, y| if body(f, x, y) { [90, 100, 120, 255] } else { [200, 200, 200, 255] });
+    // 같은 이미지를 여러 번 읽게 해서 긴 영상을 흉내 낸다.
+    let slow = |src: f32| video::Opts { fps: 30., src_fps: Some(src), ..opts() };
+    let e = video::masks(&d, &slow(0.01)).err().unwrap();
+    assert!(e.contains("60초까지") && e.contains("trim"), "{e}");
+    assert_eq!(video::masks(&d, &video::Opts { trim: Some([0., 60.]), ..slow(0.01) }).unwrap().0.len(), 1801);
+    for f in 0..2 {
+        let mut e = png::Encoder::new(std::fs::File::create(d.join(format!("{f:03}.png"))).unwrap(), 1, 500);
+        e.set_color(png::ColorType::Grayscale);
+        e.write_header().unwrap().write_image_data(&[9; 500]).unwrap();
+    }
+    let e = video::masks(&d, &opts()).err().unwrap();
+    assert!(e.contains("너무 작습니다"), "{e}");
     std::fs::remove_dir_all(d).unwrap();
 }
 #[test]
@@ -381,6 +406,9 @@ fn mistakes_in_a_job_are_reported() {
         (json!({"model":"human.glb","out":"o","motions":["idle"],"edits":{"nope":{"speed":2.0}}}), "nope"),
         (json!({"model":"human.glb","out":"o","motions":["idle"],"edits":{"idle":{"rotate":[{"bone":"tentacle","deg":[1,0,0]}]}}}), "tentacle"),
         (json!({"model":"human.glb","out":"o","videos":[{"name":"v","views":[]}]}), "views"),
+        // 영상을 읽기 전에 편집 실수부터 알려준다.
+        (json!({"model":"human.glb","out":"o","videos":[{"name":"v","views":[{"file":"none.mp4","yaw":0}]}],"edits":{"vv":{"speed":2}}}), "vv"),
+        (json!({"model":"human.glb","out":"o","videos":[{"name":"v","views":[{"file":"none.mp4","yaw":0}]}],"edits":{"v":{"move":[{"bone":"head","cm":[1,0,0]}]}}}), "move는"),
         (json!({"model":"human.glb","out":"o","render_size":9,"motions":["idle"]}), "render_size"),
     ] { let e = job(&d, j).unwrap_err(); assert!(e.contains(w), "{e}"); }
     // 확인용 이미지 폴더를 입력 영상으로 쓰면 결과와 섞이므로 거절한다.

@@ -327,7 +327,6 @@ fn run(path: &Path) -> Res<()> {
     let list: Vec<String> = if job.motions.iter().any(|m| m == "all") { motion::ALL.iter().map(|s| s.to_string()).collect() } else { job.motions.clone() };
     let mut names: Vec<String> = vec![];
     let mut rep = vec![];
-    let mut used = std::collections::BTreeSet::new();
     let mut warned = 0;
     let total = list.len() + job.clips.len() + job.videos.len();
     if total == 0 { return Err("motions, clips, videos 가운데 하나에는 만들 동작을 적어 주세요".into()); }
@@ -335,11 +334,17 @@ fn run(path: &Path) -> Res<()> {
     // 오래 걸리는 계산을 하기 전에 알 수 있는 이름부터 확인한다.
     let known: Vec<String> = list.iter().chain(job.clips.iter().filter_map(|c| c.name.as_ref())).chain(job.videos.iter().map(|v| &v.name)).cloned().collect();
     for (i, n) in known.iter().enumerate() { same(&known[..i], n)?; }
+    for (n, e) in &job.edits { e.check(&rig).map_err(|x| format!("{n}: {x}"))?; }
+    let has_edits = |names: &[String]| job.edits.keys().find(|n| !names.contains(n)).map_or(Ok(()), |n| Err(format!("edits에 적은 동작이 없습니다: {n}. 만드는 동작: {}", names.join(", "))));
+    // 파일에 든 이름을 쓰는 동작이 있으면 그 파일을 읽은 뒤에, 영상을 분석하기 전에 확인한다.
+    let named = job.clips.iter().all(|c| c.name.is_some());
+    if named { has_edits(&known)?; }
     if job.sheets || job.shadows || !job.videos.is_empty() { std::fs::create_dir_all(&sheets).map_err(|e| e.to_string())?; }
     let mut extra: Vec<Vec<Posed>> = vec![];
 
     // 동작을 하나씩 만들고 저장해 메모리에 쌓아 두지 않는다.
     for k in 0..total {
+        if !named && k == list.len() + job.clips.len() { has_edits(&names.iter().chain(job.videos.iter().map(|v| &v.name)).cloned().collect::<Vec<_>>())?; }
         let w = if k < list.len() { generated(&job, &rig, &list[k], floor, &skin)? }
             else if k < list.len() + job.clips.len() { imported(&job, &rig, &job.clips[k - list.len()], &dir)? }
             else { filmed(&job, &rig, &job.videos[k - list.len() - job.clips.len()], &dir, &mut extra, (&skins, &prims, &wp), &sheets)? };
@@ -347,7 +352,7 @@ fn run(path: &Path) -> Res<()> {
         same(&names, &name)?;
         let auto_grip = source.is_some() && weapon == Weapon::Rifle;
         match job.edits.get(&name) {
-            Some(e) => { used.insert(name.clone()); fr = edit::apply(&rig, fr, e, job.fps, auto_grip).map_err(|x| format!("{name}: {x}"))?; }
+            Some(e) => { fr = edit::apply(&rig, fr, e, job.fps, auto_grip).map_err(|x| format!("{name}: {x}"))?; }
             None if auto_grip => fr = edit::apply(&rig, fr, &Default::default(), job.fps, true)?,
             None => {}
         }
@@ -380,11 +385,11 @@ fn run(path: &Path) -> Res<()> {
                 for v in f.iter_mut().flatten() { v.x -= r.x; v.z -= r.z; v.y -= floor; }
                 f
             }).collect();
-            render::sheet(&ps, &sel, 240, true).save_shadow(&sheets.join(format!("{}_shadow.png", safe(&name))))?;
+            render::shadows(&ps, &sel, 240).save_shadow(&sheets.join(format!("{}_shadow.png", safe(&name))))?;
         }
         names.push(name);
     }
-    if let Some(n) = job.edits.keys().find(|n| !used.contains(*n)) { return Err(format!("edits에 적은 동작이 없습니다: {n}. 만든 동작: {}", names.join(", "))); }
+    if !named { has_edits(&names)?; }
     for (a, b) in rename_clashes(&mut g, &names, raw) { rig.warnings.push(format!("모델에 있던 동작 \"{a}\"의 이름이 겹쳐 \"{b}\"(으)로 바꿨습니다")); }
     if job.rename_bones {
         for (i, n) in rig.ue_names() {

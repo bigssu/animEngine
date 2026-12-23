@@ -178,7 +178,7 @@ pub struct Input { pub name: String, pub masks: Vec<Mask>, pub yaw: Option<f32>,
 
 fn bbox(m: &Mask) -> Option<[f32; 4]> {
     let (mut a, mut b, mut c, mut d) = (usize::MAX, usize::MAX, 0, 0);
-    for y in 0..m.h { for x in 0..m.w { if m.on[y * m.w + x] { a = a.min(x); b = b.min(y); c = c.max(x + 1); d = d.max(y + 1); } } }
+    for y in 0..m.h { for x in 0..m.w { if m.on(y * m.w + x) { a = a.min(x); b = b.min(y); c = c.max(x + 1); d = d.max(y + 1); } } }
     (c > 0).then_some([a as f32, b as f32, c as f32, d as f32])
 }
 
@@ -205,7 +205,7 @@ fn view(i: &Input, h: f32, body: f32) -> View {
             // 이웃 네 점을 섞어 경계를 부드럽게 옮긴다.
             let (u, w) = ((org[0] + x as f32 + 0.5) / k - 0.5, (org[1] + y as f32 + 0.5) / k - 0.5);
             let (iu, iw) = (u.floor(), w.floor());
-            let g = |a: f32, b: f32| (a >= 0. && b >= 0. && (a as usize) < m.w && (b as usize) < m.h && m.on[b as usize * m.w + a as usize]) as u8 as f32;
+            let g = |a: f32, b: f32| (a >= 0. && b >= 0. && (a as usize) < m.w && (b as usize) < m.h && m.on(b as usize * m.w + a as usize)) as u8 as f32;
             let (fu, fw) = (u - iu, w - iw);
             let q = (g(iu, iw) * (1. - fu) + g(iu + 1., iw) * fu) * (1. - fw) + (g(iu, iw + 1.) * (1. - fu) + g(iu + 1., iw + 1.) * fu) * fw;
             if q >= 0.5 { o.0[y][x / 64] |= 1 << (x % 64); n += 1; }
@@ -1373,7 +1373,7 @@ fn exact(c: &Ctx, px: &Proxy, p: &[Pose], v: &View, masks: &[Mask], all: bool) -
             }
         }
         let (mut i, mut u) = (0, 0);
-        for (a, b) in on.iter().zip(&m.on) { i += (*a && *b) as usize; u += (*a || *b) as usize; }
+        for (k, a) in on.iter().enumerate() { let b = m.on(k); i += (*a && b) as usize; u += (*a || b) as usize; }
         i as f32 / u.max(1) as f32
     }).iter().sum::<f32>() / f.len() as f32
 }

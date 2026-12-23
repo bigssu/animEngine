@@ -143,25 +143,42 @@ fn grip(rig: &Rig, p: &mut Posed) {
     }
 }
 
+fn part(b: &str) -> Res<(Role, Option<usize>)> { crate::rig::canon(b).ok_or(format!("고칠 뼈 이름을 알 수 없습니다: {b}. 예: spine, head, upperarm_r, hand_l")) }
+fn turned(rig: &Rig, bone: &str) -> Res<Vec<usize>> {
+    let list = match bone {
+        "spine" => rig.chain[&Spine].clone(), "neck" => rig.chain[&Neck].clone(), "tail" => rig.chain[&Tail].clone(),
+        b => { let (r, s) = part(b)?; rig.get(r, s.unwrap_or(2)).into_iter().collect() }
+    };
+    if list.is_empty() { Err(format!("모델에 없는 뼈입니다: {bone}")) } else { Ok(list) }
+}
+fn moved(bone: &str) -> Res<(Role, Option<usize>)> {
+    match part(bone)? { p @ ((Hips, _) | (Hand | Foot, Some(_))) => Ok(p), _ => Err(format!("move는 pelvis, hand_l/r, foot_l/r에만 쓸 수 있습니다: {bone}")) }
+}
+impl Edit {
+    /// 동작을 계산하지 않고도 알 수 있는 실수를 찾는다.
+    pub fn check(&self, rig: &Rig) -> Res<()> {
+        if let Some([a, b]) = self.trim { if b <= a { return Err(format!("trim 구간이 잘못되었습니다: {a}~{b}초")); } }
+        if self.speed.is_some_and(|s| !(0.1..=10.).contains(&s)) { return Err("speed는 0.1~10 사이여야 합니다".into()); }
+        for x in &self.rotate { turned(rig, &x.bone)?; }
+        for x in &self.shift { moved(&x.bone)?; }
+        Ok(())
+    }
+}
+
 pub fn apply(rig: &Rig, mut fr: Vec<Posed>, e: &Edit, fps: f32, auto_grip: bool) -> Res<Vec<Posed>> {
+    e.check(rig)?;
     if let Some([a, b]) = e.trim {
         let (i, j) = ((a.max(0.) * fps).round() as usize, ((b * fps).round() as usize + 1).min(fr.len()));
         if i + 2 > j { return Err(format!("trim 구간이 잘못되었습니다: {a}~{b}초")); }
         fr = fr.drain(i..j).collect();
     }
     if let Some(s) = e.speed {
-        if !(0.1..=10.).contains(&s) { return Err("speed는 0.1~10 사이여야 합니다".into()); }
         let n = (((fr.len() - 1) as f32 / s).round() as usize).max(1);
         fr = (0..=n).map(|i| { let t = i as f32 / n as f32 * (fr.len() - 1) as f32; let k = (t as usize).min(fr.len() - 2); let mut p = mix(&fr[k], &fr[k + 1], t - k as f32); rig.update(&mut p); p }).collect();
     }
     if e.mirror { fr = fr.iter().map(|p| mirror(rig, p)).collect(); }
-    let part = |b: &str| crate::rig::canon(b).ok_or(format!("고칠 뼈 이름을 알 수 없습니다: {b}. 예: spine, head, upperarm_r, hand_l"));
     for x in &e.rotate {
-        let list: Vec<usize> = match x.bone.as_str() {
-            "spine" => rig.chain[&Spine].clone(), "neck" => rig.chain[&Neck].clone(), "tail" => rig.chain[&Tail].clone(),
-            b => { let (r, s) = part(b)?; vec![rig.get(r, s.unwrap_or(2)).ok_or(format!("모델에 없는 뼈입니다: {b}"))?] }
-        };
-        if list.is_empty() { return Err(format!("모델에 없는 뼈입니다: {}", x.bone)); }
+        let list = turned(rig, &x.bone)?;
         let d = x.deg.map(f32::to_radians);
         for (f, p) in fr.iter_mut().enumerate() {
             let w = x.when.w(f as f32 / fps) / list.len() as f32;
@@ -173,7 +190,7 @@ pub fn apply(rig: &Rig, mut fr: Vec<Posed>, e: &Edit, fps: f32, auto_grip: bool)
         }
     }
     for x in &e.shift {
-        let (r, s) = part(&x.bone)?;
+        let (r, s) = moved(&x.bone)?;
         let by = Vec3::from_array(x.cm) / 100.;
         for (f, p) in fr.iter_mut().enumerate() {
             let w = x.when.w(f as f32 / fps);
@@ -189,8 +206,8 @@ pub fn apply(rig: &Rig, mut fr: Vec<Posed>, e: &Edit, fps: f32, auto_grip: bool)
                     rig.set(p, h, Some(to), q);
                     for (r, s, t) in feet { reach(rig, p, r, s, t); }
                 }
-                (Hand | Foot, Some(s)) => { let to = p.p(rig.b(r, s)) + by; reach(rig, p, r, s, to); }
-                _ => return Err(format!("move는 pelvis, hand_l/r, foot_l/r에만 쓸 수 있습니다: {}", x.bone)),
+                (_, Some(s)) => { let to = p.p(rig.b(r, s)) + by; reach(rig, p, r, s, to); }
+                _ => {}
             }
         }
     }

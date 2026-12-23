@@ -6,7 +6,7 @@ pub const BACK: [u8; 3] = [38, 41, 52];
 pub struct Img { pub w: usize, pub h: usize, pub px: Vec<[u8; 3]>, z: Vec<f32> }
 impl Img {
     pub fn new(w: usize, h: usize) -> Self { Img { w, h, px: vec![BACK; w * h], z: vec![f32::MIN; w * h] } }
-    fn tri(&mut self, p: [Vec3; 3], c: [Vec3; 3], alpha: f32) {
+    fn tri(&mut self, p: [Vec3; 3], c: [Vec3; 3]) {
         let a = (p[1].x - p[0].x) * (p[2].y - p[0].y) - (p[2].x - p[0].x) * (p[1].y - p[0].y);
         if a.abs() < 1e-6 { return; }
         let f = |g: fn(f32, f32) -> f32, k: usize| g(g(p[0][k], p[1][k]), p[2][k]);
@@ -23,7 +23,7 @@ impl Img {
                 if z <= self.z[i] { continue; }
                 self.z[i] = z;
                 let c = c[0] * u + c[1] * v + c[2] * w;
-                for k in 0..3 { self.px[i][k] = (self.px[i][k] as f32 * (1. - alpha) + c[k].clamp(0., 1.) * 255. * alpha) as u8; }
+                for k in 0..3 { self.px[i][k] = (c[k].clamp(0., 1.) * 255.) as u8; }
             }
         }
     }
@@ -45,8 +45,8 @@ impl Img {
 pub struct View { pub yaw: f32, pub pitch: f32 }
 pub const VIEWS: [View; 2] = [View { yaw: -0.6, pitch: 0.22 }, View { yaw: -std::f32::consts::FRAC_PI_2, pitch: 0.06 }];
 
-/// frames[i]: 메시별 정점. 모든 칸에 같은 배율을 써서 크기를 비교할 수 있다.
-pub fn sheet(prims: &[&Prim], frames: &[Vec<Vec<Vec3>>], cell: usize, shadow: bool) -> Img {
+/// 동작을 검은 윤곽으로 그린다. frames[i]: 메시별 정점. 모든 칸에 같은 배율을 써서 크기를 비교할 수 있다.
+pub fn shadows(prims: &[&Prim], frames: &[Vec<Vec<Vec3>>], cell: usize) -> Img {
     let cams: Vec<Quat> = VIEWS.iter().map(|v| Quat::from_rotation_x(v.pitch) * Quat::from_rotation_y(v.yaw)).collect();
     let (mut lo, mut hi) = (vec![Vec3::MAX; 2], vec![Vec3::MIN; 2]);
     for f in frames { for v in f.iter().flatten() { for c in 0..2 { let q = cams[c] * *v; lo[c] = lo[c].min(q); hi[c] = hi[c].max(q); } } }
@@ -58,25 +58,9 @@ pub fn sheet(prims: &[&Prim], frames: &[Vec<Vec<Vec3>>], cell: usize, shadow: bo
             let (cam, mid) = (cams[c], (lo[c] + hi[c]) / 2.);
             s.spawn(move || {
                 let mut im = Img::new(cell, cell);
-                let cut = shadow;
-                let pr = |v: Vec3| { let q = cam * v - mid; vec3(cell as f32 / 2. + q.x * sc, cell as f32 / 2. - q.y * sc, q.z) };
-                let light = vec3(0.45, 1., 0.55).normalize();
-                if !cut { for (p, vs) in prims.iter().zip(f) {
-                    let flat: Vec<Vec3> = vs.iter().map(|v| pr(*v - light * (v.y / light.y)) - Vec3::Z * 1e3).collect();
-                    for t in p.idx.chunks_exact(3) { im.tri([flat[t[0] as usize], flat[t[1] as usize], flat[t[2] as usize]], [vec3(0.08, 0.09, 0.12); 3], 1.); }
-                } }
                 for (p, vs) in prims.iter().zip(f) {
-                    if cut { let q: Vec<Vec3> = vs.iter().map(|v| pr(*v)).collect(); for t in p.idx.chunks_exact(3) { im.tri([t[0], t[1], t[2]].map(|i| q[i as usize]), [Vec3::ONE; 3], 1.); } continue; }
-                    let mut n = vec![Vec3::ZERO; vs.len()];
-                    for t in p.idx.chunks_exact(3) {
-                        let [a, b, c] = [t[0], t[1], t[2]].map(|i| i as usize);
-                        let k = (vs[b] - vs[a]).cross(vs[c] - vs[a]);
-                        for i in [a, b, c] { n[i] += k; }
-                    }
-                    let col = Vec3::from_array(p.color).powf(0.6);
-                    let sh: Vec<Vec3> = n.iter().map(|n| { let n = n.normalize_or(Vec3::Y); col * (0.35 + 0.65 * n.dot(light).max(0.) + 0.12 * n.dot(-light).max(0.)) }).collect();
-                    let q: Vec<Vec3> = vs.iter().map(|v| pr(*v)).collect();
-                    for t in p.idx.chunks_exact(3) { let i = [t[0], t[1], t[2]].map(|i| i as usize); im.tri(i.map(|i| q[i]), i.map(|i| sh[i]), 1.); }
+                    let q: Vec<Vec3> = vs.iter().map(|v| { let q = cam * *v - mid; vec3(cell as f32 / 2. + q.x * sc, cell as f32 / 2. - q.y * sc, q.z) }).collect();
+                    for t in p.idx.chunks_exact(3) { im.tri([t[0], t[1], t[2]].map(|i| q[i as usize]), [Vec3::ONE; 3]); }
                 }
                 im
             })
@@ -102,7 +86,7 @@ pub fn shot(prims: &[&Prim], verts: &[Vec<Vec3>], cam: &crate::fit::Cam, w: usiz
         for t in p.idx.chunks_exact(3) {
             let i = [t[0], t[1], t[2]].map(|i| i as usize);
             let n = (vs[i[1]] - vs[i[0]]).cross(vs[i[2]] - vs[i[0]]).normalize_or(Vec3::Y);
-            im.tri(i.map(|i| q[i]), [col * (0.35 + 0.5 * n.dot(light).abs()); 3], 1.);
+            im.tri(i.map(|i| q[i]), [col * (0.35 + 0.5 * n.dot(light).abs()); 3]);
         }
     }
     im
